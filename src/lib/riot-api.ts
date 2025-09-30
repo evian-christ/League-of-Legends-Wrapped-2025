@@ -119,31 +119,101 @@ export class RiotApi {
     return makeRequest<MatchDto>(url);
   }
 
-  // Helper: Get recent matches with full data
-  static async getRecentMatchesWithData(
+  // Helper: Get all season 15 solo ranked matches
+  static async getAllSeason15Matches(
     puuid: string,
-    count: number = 20
+    onProgress?: (current: number, total: number, match: MatchDto) => Promise<void>,
+    startTime?: number // Timestamp to start from (for incremental sync)
   ): Promise<MatchDto[]> {
-    const matchIds = await this.getMatchIdsByPuuid(puuid, { count });
-
     const matches: MatchDto[] = [];
+    let start = 0;
+    const batchSize = 100; // Riot API max per request
+    let foundPreSeason15 = false;
+    let estimatedTotal = 0;
 
-    // Process matches one by one to avoid rate limiting
-    for (const matchId of matchIds) {
-      try {
-        const match = await this.getMatchById(matchId);
-        matches.push(match);
+    console.log('🔍 Starting to fetch all Season 15 solo ranked matches...');
+    if (startTime) {
+      console.log(`📅 Filtering matches since: ${new Date(startTime).toISOString()}`);
+    }
 
-        // Conservative delay between requests (well under 20/sec limit)
-        if (matches.length < matchIds.length) {
-          await new Promise(resolve => setTimeout(resolve, 1200)); // ~1.2 seconds = max 1 request per second
+    while (!foundPreSeason15) {
+      // Get match IDs in batches
+      const matchIds = await this.getMatchIdsByPuuid(puuid, {
+        start,
+        count: batchSize,
+        queue: 420, // 420 = Solo Ranked
+        startTime // Only get matches after this timestamp
+      });
+
+      if (matchIds.length === 0) {
+        console.log('✅ No more matches to fetch');
+        break;
+      }
+
+      // Update estimated total (we'll adjust this as we find season 15 matches)
+      if (estimatedTotal === 0 && matchIds.length === batchSize) {
+        estimatedTotal = 200; // Initial estimate
+      }
+
+      console.log(`📦 Processing batch starting at ${start}, got ${matchIds.length} match IDs`);
+
+      // Process each match
+      for (const matchId of matchIds) {
+        try {
+          const match = await this.getMatchById(matchId);
+
+          // Filter for season 15 (gameVersion 15.1 or higher)
+          const version = match.info.gameVersion;
+          const majorVersion = parseInt(version.split('.')[0]);
+          const minorVersion = parseInt(version.split('.')[1]);
+
+          // Check if we've reached pre-season 15
+          if (majorVersion < 15 || (majorVersion === 15 && minorVersion < 1)) {
+            console.log(`🛑 Found pre-season 15 match (${version}), stopping...`);
+            foundPreSeason15 = true;
+            break;
+          }
+
+          // Only include matches from season 15.1+
+          if (majorVersion >= 15 && minorVersion >= 1) {
+            matches.push(match);
+            console.log(`✅ Added match ${matches.length}: ${matchId} (${version})`);
+
+            // Call progress callback
+            if (onProgress) {
+              await onProgress(matches.length, estimatedTotal, match);
+            }
+          }
+
+          // Conservative delay between requests
+          await new Promise(resolve => setTimeout(resolve, 1200));
+        } catch (error) {
+          console.error(`❌ Failed to fetch match ${matchId}:`, error);
+          // Continue with other matches instead of failing completely
         }
-      } catch (error) {
-        console.error(`Failed to fetch match ${matchId}:`, error);
-        // Continue with other matches instead of failing completely
+      }
+
+      // Move to next batch
+      start += batchSize;
+
+      // Safety check: don't fetch more than 1000 matches to avoid excessive API calls
+      if (start >= 1000) {
+        console.log('⚠️ Reached 1000 match limit, stopping...');
+        break;
       }
     }
 
+    console.log(`🎯 Total Season 15 matches found: ${matches.length}`);
     return matches;
+  }
+
+  // Helper: Get recent matches with full data (kept for backwards compatibility)
+  static async getRecentMatchesWithData(
+    puuid: string,
+    count: number = 20,
+    startTime?: number
+  ): Promise<MatchDto[]> {
+    // For now, just use the new method
+    return this.getAllSeason15Matches(puuid, undefined, startTime);
   }
 }

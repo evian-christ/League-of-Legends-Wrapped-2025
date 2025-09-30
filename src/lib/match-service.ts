@@ -258,4 +258,49 @@ export class MatchService {
     );
     return matches.length;
   }
+
+  // Delete all matches for a user (dev only)
+  static async deleteAllUserMatches(puuid: string): Promise<number> {
+    console.log(`🗑️ Deleting all matches for user: ${puuid}`);
+
+    // Get all matches
+    const matches = await this.getUserMatches(puuid, 10000);
+
+    console.log(`📦 Found ${matches.length} matches to delete`);
+
+    // Delete each match (matchId is the primary key)
+    let deleted = 0;
+    for (const match of matches) {
+      try {
+        await DynamoDBService.delete(TABLE_NAMES.MATCHES, {
+          matchId: match.matchId
+        });
+        deleted++;
+
+        if (deleted % 10 === 0) {
+          console.log(`🗑️ Deleted ${deleted}/${matches.length} matches`);
+        }
+      } catch (error) {
+        console.error(`❌ Error deleting match ${match.matchId}:`, error);
+        console.error('Error details:', error);
+      }
+    }
+
+    // Delete analytics
+    try {
+      const analyticsToDelete = ['all-time'];
+      for (const period of analyticsToDelete) {
+        await DynamoDBService.delete(TABLE_NAMES.ANALYTICS, {
+          puuid,
+          period
+        });
+        console.log(`🗑️ Deleted analytics: ${period}`);
+      }
+    } catch (error) {
+      console.error(`❌ Error deleting analytics:`, error);
+    }
+
+    console.log(`✅ Deleted ${deleted} matches and analytics`);
+    return deleted;
+  }
 }

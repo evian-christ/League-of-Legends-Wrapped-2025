@@ -23,10 +23,11 @@ export class DataSyncService {
 
     const user = await UserService.upsertUser(account, summoner, region);
 
-    // Start initial sync job if new user or needs refresh
+    // Start initial sync job if new user or has no matches (e.g., after deletion)
+    const needsInitialSync = isNewUser || user.totalMatches === 0;
     const syncJob = await this.startSyncJob(
       account.puuid,
-      isNewUser ? 'initial-sync' : 'incremental-sync'
+      needsInitialSync ? 'initial-sync' : 'incremental-sync'
     );
 
     return { user, syncJob, isNewUser };
@@ -75,95 +76,99 @@ export class DataSyncService {
       }
 
       let matches;
-      let totalExpected;
+
+      // Update phase to finding
+      await this.updateSyncJobPhase(syncJob.puuid, syncJob.jobId, 'finding', 0);
+
+      // Create progress callback that updates the sync job in real-time
+      const onProgress = async (current: number, total: number, match: any) => {
+        console.log(`📊 Progress callback: ${current}/${total}`);
+
+        // Update phase to fetching on first match
+        if (current === 1) {
+          await this.updateSyncJobPhase(syncJob.puuid, syncJob.jobId, 'fetching', current);
+        }
+
+        // Update match count
+        await this.updateSyncJobProgress(
+          syncJob.puuid,
+          syncJob.jobId,
+          {
+            matchesFound: current,
+            processed: current
+          }
+        );
+
+        // Also save the match immediately to database
+        try {
+          await MatchService.saveMatches([match], syncJob.puuid);
+          console.log(`💾 Match saved to database: ${match.metadata.matchId}`);
+        } catch (error) {
+          console.error(`❌ Error saving match immediately:`, error);
+        }
+      };
+
+      // Determine startTime based on lastSyncedAt
+      const startTime = user.lastSyncedAt && syncJob.jobType === 'incremental-sync'
+        ? user.lastSyncedAt
+        : undefined;
+
+      if (startTime) {
+        console.log(`📅 Incremental sync from: ${new Date(startTime).toISOString()}`);
+      } else {
+        console.log(`📅 Full sync (no lastSyncedAt or initial-sync)`);
+      }
 
       if (syncJob.jobType === 'initial-sync') {
-        // Get up to 5 recent matches for initial sync (very conservative for testing)
-        matches = await RiotApi.getRecentMatchesWithData(syncJob.puuid, 5);
-        totalExpected = matches.length;
+        // Get all season 15 matches with real-time progress
+        matches = await RiotApi.getAllSeason15Matches(syncJob.puuid, onProgress);
       } else if (syncJob.jobType === 'incremental-sync') {
-        // Get matches since last sync (up to 3 new matches)
-        matches = await RiotApi.getRecentMatchesWithData(syncJob.puuid, 3);
-        totalExpected = matches.length;
+        // Get matches since last sync with real-time progress
+        matches = await RiotApi.getAllSeason15Matches(syncJob.puuid, onProgress, startTime);
 
-        // Filter out matches we already have
+        // Filter out matches we already have (already saved in onProgress, so just for statistics)
         console.log(`🔍 Checking ${matches.length} matches for duplicates...`);
         const newMatches = [];
         for (const match of matches) {
-          console.log(`🔎 Checking if match ${match.metadata.matchId} exists...`);
           const exists = await MatchService.matchExists(syncJob.puuid, match.metadata.matchId);
-          console.log(`📋 Match ${match.metadata.matchId} exists: ${exists} (type: ${typeof exists})`);
           if (!exists) {
             newMatches.push(match);
-            console.log(`✅ Adding new match: ${match.metadata.matchId}`);
-          } else {
-            console.log(`⏭️ Skipping existing match: ${match.metadata.matchId}`);
           }
         }
         console.log(`📊 Filtered: ${matches.length} → ${newMatches.length} new matches`);
         matches = newMatches;
       } else {
-        // Full refresh - get many matches (this would be expensive)
-        matches = await RiotApi.getRecentMatchesWithData(syncJob.puuid, 200);
-        totalExpected = matches.length;
+        // Full refresh - get all season 15 matches
+        matches = await RiotApi.getAllSeason15Matches(syncJob.puuid, onProgress);
       }
 
-      // Update job with expected count
-      await this.updateSyncJobProgress(
+      // Matches are already saved in real-time via onProgress callback
+      console.log(`💾 All ${matches.length} matches have been saved in real-time`);
+
+      // Mark phase as completed
+      await this.updateSyncJobPhase(
         syncJob.puuid,
         syncJob.jobId,
-        { totalExpected }
+        'completed',
+        matches.length
       );
 
-      // Process matches in batches
-      const BATCH_SIZE = 10;
-      let processed = 0;
+      // Update user's match count and last sync time
+      const totalMatches = await MatchService.getUserMatchCount(syncJob.puuid);
 
-      console.log(`💾 Processing ${matches.length} matches in batches...`);
-
-      for (let i = 0; i < matches.length; i += BATCH_SIZE) {
-        const batch = matches.slice(i, i + BATCH_SIZE);
-
-        try {
-          console.log(`📦 Processing batch ${i}-${i + BATCH_SIZE} (${batch.length} matches)...`);
-
-          // Save batch to database
-          await MatchService.saveMatches(batch, syncJob.puuid);
-          processed += batch.length;
-
-          console.log(`✅ Batch saved successfully. Progress: ${processed}/${matches.length}`);
-
-          // Update progress
-          await this.updateSyncJobProgress(
-            syncJob.puuid,
-            syncJob.jobId,
-            { processed }
-          );
-
-          console.log(`📊 Progress updated in sync job`);
-
-          // Delay to respect rate limits for both Riot API and DynamoDB
-          await new Promise(resolve => setTimeout(resolve, 1000));
-        } catch (error) {
-          console.error(`❌ Error processing batch ${i}-${i + BATCH_SIZE}:`, error);
-
-          // Add error to job record
-          await this.addSyncJobError(
-            syncJob.puuid,
-            syncJob.jobId,
-            `Batch ${i}-${i + BATCH_SIZE}: ${error instanceof Error ? error.message : 'Unknown error'}`
-          );
-        }
-      }
-
-      // Update user's match count and last match
       if (matches.length > 0) {
-        const totalMatches = await MatchService.getUserMatchCount(syncJob.puuid);
         const latestMatch = matches.sort((a, b) => b.info.gameCreation - a.info.gameCreation)[0];
-
         await UserService.updateUserProgress(
           syncJob.puuid,
           latestMatch.metadata.matchId,
+          totalMatches
+        );
+      } else {
+        // No new matches, but still update lastSyncedAt
+        const user = await UserService.getUser(syncJob.puuid);
+        await UserService.updateUserProgress(
+          syncJob.puuid,
+          user?.lastMatchId || '',
           totalMatches
         );
       }
@@ -260,10 +265,27 @@ export class DataSyncService {
     );
   }
 
+  private static async updateSyncJobPhase(
+    puuid: string,
+    jobId: string,
+    phase: 'finding' | 'fetching' | 'completed',
+    matchesFound: number
+  ): Promise<void> {
+    await DynamoDBService.update(
+      TABLE_NAMES.SYNC_JOBS,
+      { jobId },
+      'SET phase = :phase, matchesFound = :matchesFound',
+      {
+        ':phase': phase,
+        ':matchesFound': matchesFound
+      }
+    );
+  }
+
   private static async updateSyncJobProgress(
     puuid: string,
     jobId: string,
-    updates: { totalExpected?: number; processed?: number }
+    updates: { totalExpected?: number; processed?: number; matchesFound?: number }
   ): Promise<void> {
     const updateParts = [];
     const attributeValues: any = {};
@@ -276,6 +298,11 @@ export class DataSyncService {
     if (updates.processed !== undefined) {
       updateParts.push('#processed = :processed');
       attributeValues[':processed'] = updates.processed;
+    }
+
+    if (updates.matchesFound !== undefined) {
+      updateParts.push('matchesFound = :matchesFound');
+      attributeValues[':matchesFound'] = updates.matchesFound;
     }
 
     if (updateParts.length === 0) return;
