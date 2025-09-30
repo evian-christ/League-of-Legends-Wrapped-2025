@@ -24,6 +24,7 @@ export class UserService {
       profileIconId: summoner.profileIconId,
       isActive: true,
       lastUpdated: now,
+      lastSyncedAt: existingUser?.lastSyncedAt,
       createdAt: existingUser?.createdAt || now,
       totalMatches: existingUser?.totalMatches || 0,
       lastMatchId: existingUser?.lastMatchId,
@@ -55,15 +56,17 @@ export class UserService {
     totalMatches: number
   ): Promise<void> {
     const now = new Date().toISOString();
+    const nowTimestamp = Date.now();
 
     await DynamoDBService.update(
       TABLE_NAMES.USERS,
       { puuid },
-      'SET lastMatchId = :lastMatchId, totalMatches = :totalMatches, lastUpdated = :lastUpdated',
+      'SET lastMatchId = :lastMatchId, totalMatches = :totalMatches, lastUpdated = :lastUpdated, lastSyncedAt = :lastSyncedAt',
       {
         ':lastMatchId': lastMatchId,
         ':totalMatches': totalMatches,
         ':lastUpdated': now,
+        ':lastSyncedAt': nowTimestamp,
       }
     );
   }
