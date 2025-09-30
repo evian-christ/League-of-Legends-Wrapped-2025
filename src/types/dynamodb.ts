@@ -11,6 +11,7 @@ export interface UserRecord {
   profileIconId: number;
   isActive: boolean;                // Whether to continue tracking
   lastUpdated: string;              // ISO date string
+  lastSyncedAt?: number;            // Timestamp of last successful sync
   createdAt: string;                // ISO date string
   totalMatches: number;             // Total matches stored
   lastMatchId?: string;             // Latest match ID for sync
@@ -122,6 +123,8 @@ export interface SyncJobRecord {
   jobType: 'initial-sync' | 'incremental-sync' | 'full-refresh';
 
   // Progress tracking
+  phase?: 'finding' | 'fetching' | 'completed'; // Current phase
+  matchesFound?: number;            // Matches found during finding phase
   totalExpected?: number;           // Total matches to process
   processed: number;                // Matches processed
   errors: string[];                 // Error messages

@@ -33,6 +33,8 @@ export async function GET(request: NextRequest) {
       jobId: syncJob.jobId,
       status: syncJob.status,
       jobType: syncJob.jobType,
+      phase: syncJob.phase,
+      matchesFound: syncJob.matchesFound,
       progress: {
         processed: syncJob.processed,
         totalExpected: syncJob.totalExpected || 0,
