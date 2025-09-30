@@ -40,11 +40,21 @@ export async function GET(request: NextRequest) {
     console.error('Error fetching summoner data:', error);
 
     if (error instanceof Error && 'status' in error) {
-      const riotError = error as { status: number; message: string };
+      const riotError = error as { status: number; message: string; response?: any };
+
+      console.error('Riot API Error Details:', {
+        status: riotError.status,
+        message: riotError.message,
+        response: riotError.response
+      });
 
       if (riotError.status === 404) {
         return NextResponse.json(
-          { error: 'Summoner not found' },
+          {
+            error: 'Summoner not found',
+            details: 'Check if the gameName#tagLine is correct and exists on EUW server',
+            debug: riotError.response
+          },
           { status: 404 }
         );
       }
@@ -62,10 +72,19 @@ export async function GET(request: NextRequest) {
           { status: 429 }
         );
       }
+
+      return NextResponse.json(
+        {
+          error: `Riot API Error: ${riotError.status}`,
+          details: riotError.message,
+          debug: riotError.response
+        },
+        { status: riotError.status }
+      );
     }
 
     return NextResponse.json(
-      { error: 'Internal server error' },
+      { error: 'Internal server error', details: error instanceof Error ? error.message : 'Unknown error' },
       { status: 500 }
     );
   }
