@@ -170,3 +170,111 @@ Keep the tone encouraging but honest. Format the response in a clear, readable m
     throw new Error('Failed to generate player insights');
   }
 }
+
+/**
+ * Generate Spotify Wrapped-style Year in Review story
+ * Now uses PRE-CALCULATED insights for consistency
+ */
+export async function generateYearInReviewStory(
+  playerData: {
+    gameName: string;
+    tagLine: string;
+    insights: {
+      totalGames: number;
+      winRate: number;
+      totalHoursPlayed: number;
+      kdaRank: string;
+      topChampion: { name: string; games: number; winRate: number; kdaRatio: number };
+      championPool: string;
+      hiddenGem?: { name: string; winRate: number; games: number };
+      playstyle: string;
+      aggressionScore: number;
+      longestWinStreak: number;
+      longestLoseStreak: number;
+      consistency: string;
+      totalKills: number;
+      totalDeaths: number;
+      totalAssists: number;
+      averageGameLength: number;
+    };
+    firstGameDate: string;
+    lastGameDate: string;
+  }
+): Promise<{
+  headline: string;
+  persona: string;
+  story: string;
+}> {
+  const { insights } = playerData;
+
+  const prompt = `Generate a concise, engaging story summary for this League of Legends player's 2025 season. You MUST use these exact statistics - do NOT make up numbers.
+
+Player: ${playerData.gameName}#${playerData.tagLine}
+
+EXACT STATISTICS (use these numbers):
+- Total Games: ${insights.totalGames}
+- Win Rate: ${insights.winRate.toFixed(1)}%
+- Total Hours: ${insights.totalHoursPlayed}
+- KDA Rank: ${insights.kdaRank}
+- Top Champion: ${insights.topChampion.name} (${insights.topChampion.games} games, ${insights.topChampion.winRate.toFixed(0)}% WR)
+- Champion Pool Style: ${insights.championPool}
+- Playstyle: ${insights.playstyle}
+- Aggression Score: ${insights.aggressionScore}/100
+- Longest Win Streak: ${insights.longestWinStreak} games
+- Longest Lose Streak: ${insights.longestLoseStreak} games
+- Consistency: ${insights.consistency}
+- Total Kills: ${insights.totalKills}
+${insights.hiddenGem ? `- Hidden Gem: ${insights.hiddenGem.name} (${insights.hiddenGem.winRate.toFixed(0)}% WR, ${insights.hiddenGem.games} games)` : ''}
+
+Create a 2-3 paragraph narrative (second person, "You...") that:
+1. References specific statistics above
+2. Tells their seasonal journey
+3. Is encouraging but honest
+4. Feels personal and shareable
+
+Also create:
+- A catchy headline summarizing their year
+- A creative persona/playstyle nickname
+
+IMPORTANT: Respond with ONLY valid JSON. No markdown, no code blocks.
+
+{
+  "headline": "string",
+  "persona": "string",
+  "story": "string (2-3 paragraphs, use \\n\\n for paragraph breaks)"
+}
+
+BE CONSISTENT: Same statistics should produce similar narratives. RESPOND WITH ONLY THE JSON OBJECT.`;
+
+  const systemPrompt = `You are a creative storyteller who turns gaming statistics into engaging narratives. You write in a fun, slightly dramatic style similar to Spotify Wrapped, making players feel proud of their journey.`;
+
+  let rawResponse = '';
+  try {
+    const response = await invokeClaude(prompt, {
+      systemPrompt,
+      temperature: 0.3, // Lower for consistency
+      maxTokens: 1500,
+    });
+
+    rawResponse = response.text;
+    console.log('🤖 Raw Bedrock response:', response.text.substring(0, 200));
+
+    // Clean up response (remove markdown code blocks if present)
+    let cleaned = response.text.trim();
+    if (cleaned.startsWith('```json')) {
+      cleaned = cleaned.replace(/```json\n?/g, '').replace(/```\n?/g, '');
+    } else if (cleaned.startsWith('```')) {
+      cleaned = cleaned.replace(/```\n?/g, '');
+    }
+
+    // Parse JSON response
+    const parsed = JSON.parse(cleaned);
+    return parsed;
+  } catch (error) {
+    console.error('❌ Error generating year in review:', error);
+    if (error instanceof SyntaxError) {
+      console.error('❌ JSON parsing failed. Raw response was:', rawResponse);
+    }
+    throw new Error('Failed to generate year in review story');
+  }
+}
